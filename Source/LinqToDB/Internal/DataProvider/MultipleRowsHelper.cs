@@ -147,8 +147,23 @@ namespace LinqToDB.Internal.DataProvider
 			StringBuilder.Append(')');
 		}
 
+		// The reset after a batch is deferred until another row is added: shrinking a multi-chunk StringBuilder
+		// allocates a capacity-sized char[], which is wasted after the final batch.
+		bool _resetPending;
+
+		public void ResetIfPending()
+		{
+			if (_resetPending)
+			{
+				_resetPending        = false;
+				StringBuilder.Length = HeaderSize;
+			}
+		}
+
 		public bool Execute()
 		{
+			ResetIfPending(); // callers that execute without adding rows (Oracle array binding)
+
 			var commandSql = StringBuilder.AppendLine().ToString();
 			var parameters = Parameters.ToArray();
 
@@ -167,13 +182,15 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			_resetPending        = true;
 
 			return true;
 		}
 
 		internal bool ExecuteCustom(Func<DataConnection, string, DataParameter[], int> customExecute)
 		{
+			ResetIfPending(); // callers that execute without adding rows (Oracle array binding)
+
 			var commandSql = StringBuilder.AppendLine().ToString();
 			var parameters = Parameters.ToArray();
 
@@ -192,13 +209,15 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			_resetPending        = true;
 
 			return true;
 		}
 
 		public async Task<bool> ExecuteAsync(CancellationToken cancellationToken)
 		{
+			ResetIfPending(); // callers that execute without adding rows (Oracle array binding)
+
 			await DataConnection.ExecuteAsync(StringBuilder.AppendLine().ToString(), cancellationToken, Parameters.ToArray())
 				.ConfigureAwait(false);
 
@@ -216,7 +235,7 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			_resetPending        = true;
 
 			return true;
 		}

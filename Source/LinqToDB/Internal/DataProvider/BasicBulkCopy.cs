@@ -386,6 +386,7 @@ namespace LinqToDB.Internal.DataProvider
 			foreach (var item in source)
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
+				helper.ResetIfPending();
 				helper.LastRowStringIndex    = helper.StringBuilder.Length;
 				addFunction(helper, item!, from);
 				var needRemove = helper.Parameters.Count > adjustedMaxParameters ||
@@ -412,6 +413,7 @@ namespace LinqToDB.Internal.DataProvider
 
 					if (needRemove && !isSingle)
 					{
+						helper.ResetIfPending();
 						addFunction(helper, item!, from);
 					}
 				}
@@ -453,6 +455,7 @@ namespace LinqToDB.Internal.DataProvider
 			foreach (var item in source)
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
+				helper.ResetIfPending();
 				helper.LastRowStringIndex    = helper.StringBuilder.Length;
 				addFunction(helper, item!, from);
 
@@ -479,6 +482,7 @@ namespace LinqToDB.Internal.DataProvider
 
 					if (needRemove && !isSingle)
 					{
+						helper.ResetIfPending();
 						addFunction(helper, item!, from);
 					}
 				}
@@ -538,6 +542,7 @@ namespace LinqToDB.Internal.DataProvider
 			await foreach (var item in source.ConfigureAwait(false).WithCancellation(cancellationToken))
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
+				helper.ResetIfPending();
 				helper.LastRowStringIndex    = helper.StringBuilder.Length;
 				addFunction(helper, item!, from);
 
@@ -564,6 +569,7 @@ namespace LinqToDB.Internal.DataProvider
 
 					if (needRemove && !isSingle)
 					{
+						helper.ResetIfPending();
 						addFunction(helper, item!, from);
 					}
 				}
