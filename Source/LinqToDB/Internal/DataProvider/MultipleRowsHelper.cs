@@ -64,7 +64,7 @@ namespace LinqToDB.Internal.DataProvider
 		public readonly string              ParameterName;
 
 		public readonly List<DataParameter> Parameters    = new ();
-		public readonly StringBuilder       StringBuilder = new ();
+		public readonly StringBuilder       StringBuilder = ProtoBuilderCache.Rent();
 		public readonly BulkCopyRowsCopied  RowsCopied    = new ();
 
 		public int CurrentCount;
@@ -138,6 +138,92 @@ namespace LinqToDB.Internal.DataProvider
 			StringBuilder.Length--;
 		}
 
+		/// <summary>
+		/// PROTOTYPE: executes the batch straight from the builder's memory, with no <see cref="StringBuilder.ToString()"/>.
+		/// A reused builder is a single chunk after its first reset, so this is normally zero-copy. Otherwise the
+		/// chunks are copied into a pooled array that is returned once the provider has taken its copy.
+		/// </summary>
+		private void ExecuteFromBuilder(DataParameter[] parameters)
+		{
+			ReadOnlyMemory<char> single = default;
+			var chunks = 0;
+
+			foreach (var chunk in StringBuilder.GetChunks())
+			{
+				if (chunk.Length == 0)
+					continue;
+
+				single = chunk;
+				chunks++;
+			}
+
+			char[]? rented = null;
+
+			try
+			{
+				if (chunks > 1)
+				{
+					rented = System.Buffers.ArrayPool<char>.Shared.Rent(StringBuilder.Length);
+					StringBuilder.CopyTo(0, rented.AsSpan(), StringBuilder.Length);
+					single = rented.AsMemory(0, StringBuilder.Length);
+				}
+
+				new CommandInfo(DataConnection, string.Empty, parameters) { ProtoCommandTextMemory = single }.Execute();
+			}
+			finally
+			{
+				if (rented != null)
+					System.Buffers.ArrayPool<char>.Shared.Return(rented);
+			}
+		}
+
+		/// <summary>
+		/// PROTOTYPE: async counterpart of <see cref="ExecuteFromBuilder"/>. The builder isn't touched until this completes,
+		/// so its memory stays valid until the provider copies it in <c>SetCommandText</c>.
+		/// </summary>
+		private async Task ExecuteFromBuilderAsync(DataParameter[] parameters, CancellationToken cancellationToken)
+		{
+			var (memory, rented) = GetBuilderMemory();
+
+			try
+			{
+				await new CommandInfo(DataConnection, string.Empty, parameters) { ProtoCommandTextMemory = memory }
+					.ExecuteAsync(cancellationToken)
+					.ConfigureAwait(false);
+			}
+			finally
+			{
+				if (rented != null)
+					System.Buffers.ArrayPool<char>.Shared.Return(rented);
+			}
+		}
+
+		/// <summary>
+		/// PROTOTYPE: the builder's content as memory: its only chunk when it's contiguous (the normal case for a reused
+		/// builder), otherwise a pooled copy the caller must return.
+		/// </summary>
+		private (ReadOnlyMemory<char> Memory, char[]? Rented) GetBuilderMemory()
+		{
+			ReadOnlyMemory<char> single = default;
+			var chunks = 0;
+
+			foreach (var chunk in StringBuilder.GetChunks())
+			{
+				if (chunk.Length == 0)
+					continue;
+
+				single = chunk;
+				chunks++;
+			}
+
+			if (chunks <= 1)
+				return (single, null);
+
+			var rented = System.Buffers.ArrayPool<char>.Shared.Rent(StringBuilder.Length);
+			StringBuilder.CopyTo(0, rented.AsSpan(), StringBuilder.Length);
+			return (rented.AsMemory(0, StringBuilder.Length), rented);
+		}
+
 		private void AddValueCasted(string sql, DbDataType type)
 		{
 			StringBuilder.Append("CAST(");
@@ -147,12 +233,53 @@ namespace LinqToDB.Internal.DataProvider
 			StringBuilder.Append(')');
 		}
 
+		/// <summary>
+		/// PROTOTYPE: gives the builder back to <see cref="ProtoBuilderCache"/> once the copy is finished.
+		/// </summary>
+		public void ReleaseBuilder()
+		{
+			if (_builderReleased)
+				return;
+
+			_builderReleased = true;
+			ProtoBuilderCache.Return(StringBuilder);
+		}
+
+		bool _builderReleased;
+
+		bool _resetPending;
+
+		// PROTOTYPE fix option A: with PROTO_L2D_LAZYRESET=1 the reset after a batch is deferred until another row is added,
+		// so the final batch never shrinks the builder across chunks (which allocates a capacity-sized char[]).
+		void ResetBuilder()
+		{
+			if (System.Data.Common.Proto.ProtoSwitches.Linq2DbLazyReset)
+				_resetPending = true;
+			else
+				StringBuilder.Length = HeaderSize;
+		}
+
+		/// <summary>PROTOTYPE: runs a deferred reset; called before each row is appended.</summary>
+		public void ResetIfPending()
+		{
+			if (_resetPending)
+			{
+				_resetPending        = false;
+				StringBuilder.Length = HeaderSize;
+			}
+		}
+
 		public bool Execute()
 		{
-			var commandSql = StringBuilder.AppendLine().ToString();
+			ResetIfPending(); // callers that execute without adding rows (Oracle array binding)
+
+			StringBuilder.AppendLine();
 			var parameters = Parameters.ToArray();
 
-			DataConnection.Execute(commandSql, parameters);
+			if (System.Data.Common.Proto.ProtoSwitches.SpanCommandText && DataConnection.SupportsSpanCommandText)
+				ExecuteFromBuilder(parameters);
+			else
+				DataConnection.Execute(StringBuilder.ToString(), parameters);
 
 			if (Options.BulkCopyOptions.RowsCopiedCallback != null)
 			{
@@ -167,13 +294,15 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			ResetBuilder();
 
 			return true;
 		}
 
 		internal bool ExecuteCustom(Func<DataConnection, string, DataParameter[], int> customExecute)
 		{
+			ResetIfPending(); // callers that execute without adding rows (Oracle array binding)
+
 			var commandSql = StringBuilder.AppendLine().ToString();
 			var parameters = Parameters.ToArray();
 
@@ -192,15 +321,22 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			ResetBuilder();
 
 			return true;
 		}
 
 		public async Task<bool> ExecuteAsync(CancellationToken cancellationToken)
 		{
-			await DataConnection.ExecuteAsync(StringBuilder.AppendLine().ToString(), cancellationToken, Parameters.ToArray())
-				.ConfigureAwait(false);
+			ResetIfPending(); // callers that execute without adding rows (Oracle array binding)
+
+			StringBuilder.AppendLine();
+
+			if (System.Data.Common.Proto.ProtoSwitches.SpanCommandText && DataConnection.SupportsSpanCommandText)
+				await ExecuteFromBuilderAsync(Parameters.ToArray(), cancellationToken).ConfigureAwait(false);
+			else
+				await DataConnection.ExecuteAsync(StringBuilder.ToString(), cancellationToken, Parameters.ToArray())
+					.ConfigureAwait(false);
 
 			if (Options.BulkCopyOptions.RowsCopiedCallback != null)
 			{
@@ -216,7 +352,7 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			ResetBuilder();
 
 			return true;
 		}

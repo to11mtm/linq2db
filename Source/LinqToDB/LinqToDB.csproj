@@ -25,6 +25,9 @@
 
 		<ProjectReference Include="../CodeGenerators/CodeGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
 
+		<!-- PROTOTYPE ONLY: stand-in for the proposed DbCommand.SetCommandText(ReadOnlySpan<char>) API -->
+		<ProjectReference Include="../../../CommandTextShim/CommandTextShim.csproj" />
+
 		<!-- Depend on the user-facing analyzer package so its rules reach every consumer of linq2db, including one
 		     that references only a satellite package (Tools / Remote / EntityFrameworkCore). master has no
 		     reference to the analyzer project at all, which is why its layout delivers the rules to nobody.

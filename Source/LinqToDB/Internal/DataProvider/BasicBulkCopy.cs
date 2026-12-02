@@ -373,6 +373,27 @@ namespace LinqToDB.Internal.DataProvider
 			int                                       maxParameters,
 			int                                       maxSqlLength)
 		{
+			// PROTOTYPE: sync path only; the async variants are unchanged.
+			try
+			{
+				return MultipleRowsCopyHelperCore(helper, source, from, prepFunction, addFunction, finishFunction, maxParameters, maxSqlLength);
+			}
+			finally
+			{
+				helper.ReleaseBuilder();
+			}
+		}
+
+		static BulkCopyRowsCopied MultipleRowsCopyHelperCore(
+			MultipleRowsHelper                        helper,
+			IEnumerable                               source,
+			string?                                   from,
+			Action<MultipleRowsHelper>                prepFunction,
+			Action<MultipleRowsHelper,object,string?> addFunction,
+			Action<MultipleRowsHelper>                finishFunction,
+			int                                       maxParameters,
+			int                                       maxSqlLength)
+		{
 			var adjustedMaxParameters = helper.Options.BulkCopyOptions.MaxParametersForBatch ?? maxParameters;
 
 			var adjustedBatchSize = helper.Options.BulkCopyOptions.UseParameters
@@ -386,6 +407,7 @@ namespace LinqToDB.Internal.DataProvider
 			foreach (var item in source)
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
+				helper.ResetIfPending();
 				helper.LastRowStringIndex    = helper.StringBuilder.Length;
 				addFunction(helper, item!, from);
 				var needRemove = helper.Parameters.Count > adjustedMaxParameters ||
@@ -412,6 +434,7 @@ namespace LinqToDB.Internal.DataProvider
 
 					if (needRemove && !isSingle)
 					{
+						helper.ResetIfPending();
 						addFunction(helper, item!, from);
 					}
 				}
@@ -440,6 +463,29 @@ namespace LinqToDB.Internal.DataProvider
 			int                                         maxParameters,
 			int                                         maxSqlLength)
 		{
+			// PROTOTYPE: return the reused builder once the copy is done (see ProtoBuilderCache).
+			try
+			{
+				return await MultipleRowsCopyHelperAsyncCore(helper, source, from, prepFunction, addFunction, finishFunction, cancellationToken, maxParameters, maxSqlLength)
+					.ConfigureAwait(false);
+			}
+			finally
+			{
+				helper.ReleaseBuilder();
+			}
+		}
+
+		static async Task<BulkCopyRowsCopied> MultipleRowsCopyHelperAsyncCore(
+			MultipleRowsHelper                          helper,
+			IEnumerable                                 source,
+			string?                                     from,
+			Action<MultipleRowsHelper>                  prepFunction,
+			Action<MultipleRowsHelper, object, string?> addFunction,
+			Action<MultipleRowsHelper>                  finishFunction,
+			CancellationToken                           cancellationToken,
+			int                                         maxParameters,
+			int                                         maxSqlLength)
+		{
 			var adjustedMaxParameters = helper.Options.BulkCopyOptions.MaxParametersForBatch ?? maxParameters;
 
 			var adjustedBatchSize = helper.Options.BulkCopyOptions.UseParameters
@@ -453,6 +499,7 @@ namespace LinqToDB.Internal.DataProvider
 			foreach (var item in source)
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
+				helper.ResetIfPending();
 				helper.LastRowStringIndex    = helper.StringBuilder.Length;
 				addFunction(helper, item!, from);
 
@@ -479,6 +526,7 @@ namespace LinqToDB.Internal.DataProvider
 
 					if (needRemove && !isSingle)
 					{
+						helper.ResetIfPending();
 						addFunction(helper, item!, from);
 					}
 				}
@@ -525,6 +573,29 @@ namespace LinqToDB.Internal.DataProvider
 			int                                         maxParameters,
 			int                                         maxSqlLength)
 		{
+			// PROTOTYPE: return the reused builder once the copy is done (see ProtoBuilderCache).
+			try
+			{
+				return await MultipleRowsCopyHelperAsyncCore(helper, source, from, prepFunction, addFunction, finishFunction, cancellationToken, maxParameters, maxSqlLength)
+					.ConfigureAwait(false);
+			}
+			finally
+			{
+				helper.ReleaseBuilder();
+			}
+		}
+
+		static async Task<BulkCopyRowsCopied> MultipleRowsCopyHelperAsyncCore<T>(
+			MultipleRowsHelper                          helper,
+			IAsyncEnumerable<T>                         source,
+			string?                                     from,
+			Action<MultipleRowsHelper>                  prepFunction,
+			Action<MultipleRowsHelper, object, string?> addFunction,
+			Action<MultipleRowsHelper>                  finishFunction,
+			CancellationToken                           cancellationToken,
+			int                                         maxParameters,
+			int                                         maxSqlLength)
+		{
 			var adjustedMaxParameters = helper.Options.BulkCopyOptions.MaxParametersForBatch ?? maxParameters;
 
 			var adjustedBatchSize = helper.Options.BulkCopyOptions.UseParameters
@@ -538,6 +609,7 @@ namespace LinqToDB.Internal.DataProvider
 			await foreach (var item in source.ConfigureAwait(false).WithCancellation(cancellationToken))
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
+				helper.ResetIfPending();
 				helper.LastRowStringIndex    = helper.StringBuilder.Length;
 				addFunction(helper, item!, from);
 
@@ -564,6 +636,7 @@ namespace LinqToDB.Internal.DataProvider
 
 					if (needRemove && !isSingle)
 					{
+						helper.ResetIfPending();
 						addFunction(helper, item!, from);
 					}
 				}

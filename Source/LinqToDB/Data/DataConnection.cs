@@ -963,7 +963,49 @@ namespace LinqToDB.Data
 		/// <summary>
 		/// Contains text of last command, sent to database using current connection.
 		/// </summary>
-		public string? LastQuery { get; private set; }
+		public string? LastQuery
+		{
+			// PROTOTYPE: built lazily, so commands whose text was set from a span don't have to produce a string
+			// unless someone actually reads LastQuery.
+			get => _lastQuery ??= _lastQueryCommand?.CommandText;
+			private set
+			{
+				_lastQuery        = value;
+				_lastQueryCommand = null;
+			}
+		}
+
+		private string?    _lastQuery;
+		private DbCommand? _lastQueryCommand;
+
+		/// <summary>
+		/// PROTOTYPE: whether the provider command accepts span command text (stand-in for the proposed
+		/// <c>DbCommand.SetCommandText(ReadOnlySpan&lt;char&gt;)</c>).
+		/// </summary>
+		internal bool SupportsSpanCommandText => GetOrCreateCommand() is System.Data.Common.Proto.ISpanCommandText;
+
+		/// <summary>
+		/// PROTOTYPE counterpart of <see cref="InitCommand(CommandType, string, DataParameter[], IReadOnlyCollection{string}, bool)"/>
+		/// for span command text. No query hints (bulk copy doesn't use them).
+		/// </summary>
+		internal void InitCommandFromSpan(CommandType commandType, ReadOnlySpan<char> sql, DataParameter[]? parameters, bool withParameters)
+		{
+			CheckAndThrowOnDisposed();
+
+			var command = GetOrCreateCommand();
+
+			if (command is not System.Data.Common.Proto.ISpanCommandText spanCommand)
+			{
+				InitCommand(commandType, sql.ToString(), parameters, null, withParameters);
+				return;
+			}
+
+			// The provider hook still runs (command type, parameter clearing, provider-specific setup). It's given an
+			// empty text and the real text follows via the span API. A real implementation would add a span overload
+			// of IDataProvider.InitCommand instead.
+			_command = DataProvider.InitCommand(this, command, commandType, string.Empty, parameters, withParameters);
+			spanCommand.SetCommandText(sql);
+		}
 
 		internal void InitCommand(CommandType commandType, string sql, DataParameter[]? parameters, IReadOnlyCollection<string>? queryHints, bool withParameters)
 		{
@@ -989,7 +1031,19 @@ namespace LinqToDB.Data
 					_command = interceptor.CommandInitialized(new (this), _command!);
 			}
 
-			LastQuery = _command!.CommandText;
+			// PROTOTYPE: only span-capable commands are read lazily. For every other command CommandText is already a
+			// string, so reading it now is free, and some providers (System.Data.SQLite) throw if CommandText is read
+			// after the command is disposed, which the lazy read would hit (found by linq2db's BulkCopy tests).
+			if (_command is System.Data.Common.Proto.ISpanCommandText)
+			{
+				_lastQuery        = null;
+				_lastQueryCommand = _command;
+			}
+			else
+			{
+				_lastQuery        = _command!.CommandText;
+				_lastQueryCommand = null;
+			}
 		}
 
 		private int? _commandTimeout;

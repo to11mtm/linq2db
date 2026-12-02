@@ -1467,11 +1467,21 @@ namespace LinqToDB.Data
 			return dataReader;
 		}
 
+		/// <summary>
+		/// PROTOTYPE: when set, the command text is passed to the provider as a span (via
+		/// <see cref="System.Data.Common.Proto.ISpanCommandText"/>) instead of <see cref="CommandText"/>. The memory
+		/// only has to stay valid until <see cref="InitCommand(DataConnection)"/> returns (copy semantics).
+		/// </summary>
+		internal ReadOnlyMemory<char> ProtoCommandTextMemory;
+
 		private bool InitCommand(DataConnection dataConnection)
 		{
 			var hasParameters = Parameters?.Length > 0;
 
-			dataConnection.InitCommand(CommandType, CommandText, Parameters, null, hasParameters);
+			if (!ProtoCommandTextMemory.IsEmpty)
+				dataConnection.InitCommandFromSpan(CommandType, ProtoCommandTextMemory.Span, Parameters, hasParameters);
+			else
+				dataConnection.InitCommand(CommandType, CommandText, Parameters, null, hasParameters);
 
 			if (hasParameters)
 				SetParameters(dataConnection, Parameters!);
