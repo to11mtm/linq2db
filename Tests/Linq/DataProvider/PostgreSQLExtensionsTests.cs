@@ -640,6 +640,29 @@ namespace Tests.DataProvider
 			}
 		}
 
+		static string[] QueryNestedShape(IDataContext db, Expression<Func<PostgreSQLExtensions.IUnnestColumns, UnnestTagRow>> shape)
+		{
+			return
+			(
+				from i in db.Unnest(new[] { 1 })
+				from r in db.Unnest(shape)
+				select r.PersistenceId + ":" + r.Tag
+			).ToArray();
+		}
+
+		[Test]
+		public void UnnestShapeFromVariableNestedCache([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
+		{
+			using var db = GetDataContext(context);
+
+			var first  = new[] { "a" };
+			var second = new[] { "b" };
+
+			// same outer query, different shape: the second must not reuse SQL cached for the first
+			QueryNestedShape(db, u => new UnnestTagRow { PersistenceId = u.Of(first),  Tag = u.Of(second) }).ShouldBe(["a:b"]);
+			QueryNestedShape(db, u => new UnnestTagRow { PersistenceId = u.Of(second), Tag = u.Of(first)  }).ShouldBe(["b:a"]);
+		}
+
 		[Test]
 		public void UnnestShapeInvalid([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
 		{
