@@ -11,6 +11,7 @@ using LinqToDB;
 using LinqToDB.Expressions;
 using LinqToDB.Extensions;
 using LinqToDB.Internal.Common;
+using LinqToDB.Internal.DataProvider.PostgreSQL;
 using LinqToDB.Internal.DataProvider.Translation;
 using LinqToDB.Internal.Expressions;
 using LinqToDB.Internal.Extensions;
@@ -139,6 +140,17 @@ namespace LinqToDB.Internal.Linq.Builder.Visitors
 				{
 					return Visit(lambda.Body);
 				}
+			}
+
+			if (PostgreSQLUnnestExpander.IsUnnestCall(node))
+			{
+				var shape = node.Arguments[1].Unwrap() as LambdaExpression
+					?? EvaluateExpression(node.Arguments[1]) as LambdaExpression
+					?? throw new LinqToDBException("Unnest shape must be a lambda expression.");
+
+				var entityDescriptor = MappingSchema.GetEntityDescriptor(shape.ReturnType, DataContext.Options.ConnectionOptions.OnEntityDescriptorCreated);
+
+				return Visit(PostgreSQLUnnestExpander.Expand(node, shape, entityDescriptor));
 			}
 
 			if (TryConvertIQueryable(node, out var convertedQuery))

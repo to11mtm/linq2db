@@ -509,6 +509,152 @@ namespace Tests.DataProvider
 			}
 		}
 
+		[Table]
+		sealed class UnnestTagRow
+		{
+			[Column]                         public string PersistenceId  { get; set; } = null!;
+			[Column]                         public long   SequenceNumber { get; set; }
+			[Column("tag_value")]            public string Tag            { get; set; } = null!;
+			[Column, Nullable]               public long?  Ordinal        { get; set; }
+		}
+
+		[Test]
+		public void UnnestShapeEntity([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
+		{
+			using var db = GetDataContext(context);
+
+			var pids = new[] { "a", "a", "b" };
+			var seqs = new[] { 1L, 1L, 2L };
+			var tags = new[] { "x", "y", "z" };
+
+			var result = db.Unnest(u => new UnnestTagRow { PersistenceId = u.Of(pids), SequenceNumber = u.Of(seqs), Tag = u.Of(tags) })
+				.OrderBy(r => r.Tag)
+				.ToArray();
+
+			result.Select(r => (r.PersistenceId, r.SequenceNumber, r.Tag)).ShouldBe(
+			[
+				("a", 1L, "x"),
+				("a", 1L, "y"),
+				("b", 2L, "z"),
+			]);
+		}
+
+		[Test]
+		public void UnnestShapeInsert([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
+		{
+			using var db    = GetDataContext(context);
+			using var table = db.CreateLocalTable<UnnestTagRow>();
+
+			var pids = new[] { "a", "a", "b" };
+			var seqs = new[] { 1L, 1L, 2L };
+			var tags = new[] { "x", "y", "z" };
+
+			var inserted = db.Unnest(u => new UnnestTagRow { PersistenceId = u.Of(pids), SequenceNumber = u.Of(seqs), Tag = u.Of(tags), Ordinal = u.Ordinality() })
+				.Insert(table, r => r);
+
+			inserted.ShouldBe(3);
+
+			table.OrderBy(r => r.Ordinal).Select(r => r.Tag + r.Ordinal).ToArray().ShouldBe(["x1", "y2", "z3"]);
+		}
+
+		[Test]
+		public void UnnestShapeAnonymousWithOrdinality([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
+		{
+			using var db = GetDataContext(context);
+
+			var ints    = new[] { 1, 2, 3 };
+			var strs    = new[] { "one", "two", "three" };
+			var longs   = new[] { 10L, 20L, 30L };
+			var doubles = new[] { 1.5, 2.5, 3.5 };
+
+			var result = db.Unnest(u => new { I = u.Of(ints), S = u.Of(strs), L = u.Of(longs), D = u.Of(doubles), Idx = u.Ordinality() })
+				.Where(r => r.I > 1)
+				.OrderBy(r => r.Idx)
+				.ToArray();
+
+			result.Select(r => (r.I, r.S, r.L, r.D, r.Idx)).ShouldBe(
+			[
+				(2, "two",   20L, 2.5, 2L),
+				(3, "three", 30L, 3.5, 3L),
+			]);
+		}
+
+		[Test]
+		public void UnnestShapeUnequalLengths([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
+		{
+			using var db = GetDataContext(context);
+
+			var ints = new[] { 1, 2, 3 };
+			var strs = new string?[] { "one" };
+
+			var result = db.Unnest(u => new { I = u.Of(ints), S = u.Of(strs) })
+				.OrderBy(r => r.I)
+				.ToArray();
+
+			result.Select(r => (r.I, r.S)).ShouldBe(
+			[
+				(1, (string?)"one"),
+				(2, null),
+				(3, null),
+			]);
+		}
+
+		[Test]
+		public void UnnestShapeLateral([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
+		{
+			var       testData = SampleClass.Seed();
+			using var db       = GetDataContext(context);
+			using var table    = db.CreateLocalTable(testData);
+
+			var query =
+				from t in table
+				from x in db.Unnest(u => new { I = u.Of(t.IntArray), S = u.Of(t.StrArray) })
+				where t.Id <= 3
+				orderby t.Id, x.I
+				select new { t.Id, x.I, x.S };
+
+			var expected =
+				from t in testData
+				from x in t.IntArray.Zip(t.StrArray, (i, s) => new { I = i, S = s })
+				where t.Id <= 3
+				orderby t.Id, x.I
+				select new { t.Id, x.I, x.S };
+
+			AreEqual(expected, query.ToArray());
+		}
+
+		[Test, QueryCacheTest]
+		public void UnnestShapeCache([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context, [Values(1, 2)] int iteration)
+		{
+			using var db = GetDataContext(context);
+
+			var ints = iteration == 1 ? new[] { 1, 5, 42 } : new[] { 2, 3 };
+			var strs = iteration == 1 ? new[] { "a", "b", "c" } : new[] { "d", "e" };
+
+			var query = db.Unnest(u => new { I = u.Of(ints), S = u.Of(strs) });
+
+			var cacheMissCount = query.GetCacheMissCount();
+
+			query.ToArray().Length.ShouldBe(ints.Length);
+
+			if (iteration > 1)
+			{
+				query.GetCacheMissCount().ShouldBe(cacheMissCount);
+			}
+		}
+
+		[Test]
+		public void UnnestShapeInvalid([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context)
+		{
+			using var db = GetDataContext(context);
+
+			var ints = new[] { 1, 2, 3 };
+
+			Action act = () => db.Unnest(u => new { S = u.Of(ints).ToString() }).ToArray();
+
+			act.ShouldThrow<LinqToDBException>().Message.ShouldContain("must be assigned 'u.Of(array)'");
+		}
+
 		[Test(Description = "https://github.com/linq2db/linq2db/issues/5480"), QueryCacheTest]
 		public void GenerateSubscriptsCache([IncludeDataSources(TestProvName.AllPostgreSQL95Plus)] string context, [Values(1, 2)] int iteration)
 		{

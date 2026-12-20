@@ -5,6 +5,7 @@ using System.Linq;
 using System.Linq.Expressions;
 
 using LinqToDB.Common;
+using LinqToDB.Internal.Expressions;
 using LinqToDB.Internal.Linq;
 using LinqToDB.Mapping;
 using LinqToDB.SqlQuery;
@@ -117,6 +118,49 @@ namespace LinqToDB.DataProvider.PostgreSQL
 		static Expression<Func<IDataContext, T[], IQueryable<Ordinality<T>>>> UnnestWithOrdinalityImpl<T>()
 		{
 			return (dc, array) => dc.FromSql<Ordinality<T>>($"UNNEST({array}) WITH ORDINALITY {Sql.AliasExpr()}(value, idx)");
+		}
+
+		/// <summary>
+		/// Column markers for the <see cref="Unnest{TResult}(IDataContext, Expression{Func{IUnnestColumns, TResult}})"/> shape.
+		/// Usable only inside that shape; never called at run time.
+		/// </summary>
+		public interface IUnnestColumns
+		{
+			/// <summary>
+			/// Marks <paramref name="array"/> as one <c>UNNEST</c> argument; the member it is assigned to receives its elements.
+			/// </summary>
+			T    Of<T>(T[] array);
+
+			/// <summary>
+			/// Adds <c>WITH ORDINALITY</c>; the member it is assigned to receives the 1-based row number.
+			/// </summary>
+			long Ordinality();
+		}
+
+		/// <summary>
+		/// Zips any number of arrays into rows with PostgreSQL's multi-argument <c>UNNEST</c>.
+		/// Each member of the shape is assigned exactly one <see cref="IUnnestColumns.Of{T}(T[])"/> call
+		/// (or <see cref="IUnnestColumns.Ordinality"/>), and receives the elements of that array:
+		/// <code>
+		/// db.Unnest(u => new TagRow { PersistenceId = u.Of(pids), SequenceNumber = u.Of(seqs), Tag = u.Of(tags) })
+		/// </code>
+		/// generates <c>UNNEST(@pids, @seqs, @tags) t("PersistenceId", "SequenceNumber", "Tag")</c>, with column names
+		/// taken from the mapping of <typeparamref name="TResult"/>. Arrays of different lengths are padded with <c>NULL</c>.
+		/// </summary>
+		/// <typeparam name="TResult">Row type: a mapped class initialized with member assignments, or an anonymous type.</typeparam>
+		/// <param name="dc">Data context.</param>
+		/// <param name="shape">Row shape. Arrays may reference outer query sources (lateral unnest).</param>
+		public static IQueryable<TResult> Unnest<TResult>(this IDataContext dc, Expression<Func<IUnnestColumns, TResult>> shape)
+		{
+			ArgumentNullException.ThrowIfNull(dc);
+			ArgumentNullException.ThrowIfNull(shape);
+
+			return Internals.CreateExpressionQueryInstance<TResult>(
+				dc,
+				Expression.Call(
+					null,
+					MethodHelper.GetMethodInfo(Unnest, dc, shape),
+					SqlQueryRootExpression.Create(dc), Expression.Quote(shape)));
 		}
 
 		#endregion
