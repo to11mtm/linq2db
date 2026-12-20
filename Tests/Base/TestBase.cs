@@ -90,7 +90,7 @@ namespace Tests
 
 						var trace = GetTraceBuilder(ctx);
 
-						// necessary for multi-threaded tests like `Issue1398Tests.cs`
+						// necessary for multi-threaded tests like `MultiThreadingTests.InsertFromConcurrentConnections`
 						lock (trace)
 							trace.AppendLine(CultureInfo.InvariantCulture, $"{name}: {message}");
 
@@ -189,14 +189,7 @@ namespace Tests
 			if (ParallelExecutionEnabled && provider != null)
 			{
 				if (!NUnitUtils.IsCreateDatabase(test))
-				{
-					var signaled = CustomTestContext.AwaitDatabaseReady(provider);
-
-					// Backstop: if the wait timed out (no CreateDatabase ever signalled it), release the
-					// other waiters so they don't each pay the full timeout — one wait per provider, not per test.
-					if (!signaled)
-						CustomTestContext.MarkDatabaseReady(provider);
-				}
+					CustomTestContext.EnsureDatabaseReady(provider);
 			}
 
 			// SequentialAccess for the SqlServer.CS provider is a per-context option set in the

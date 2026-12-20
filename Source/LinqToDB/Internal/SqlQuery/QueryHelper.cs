@@ -266,6 +266,24 @@ namespace LinqToDB.Internal.SqlQuery
 		}
 
 		/// <summary>
+		/// The column a value compared with <paramref name="expr"/> is typed by: the one <paramref name="expr"/> is
+		/// read through when it carries a value converter or a duration unit, because the value must take the same
+		/// form to be comparable, otherwise the typing lookup's when it carries neither.
+		/// </summary>
+		/// <remarks>
+		/// Both lookups can name a different column for one expression: for a concatenation the typing lookup
+		/// skips a non-Unicode column that the read path returns. A converter or unit of the typing lookup's column
+		/// would then convert a value the read leaves as it is, so no column is offered.
+		/// </remarks>
+		internal static ColumnDescriptor? GetColumnDescriptorForComparedValue(ISqlExpression? expr)
+		{
+			if (GetColumnDescriptor(expr) is { } read && (read.ValueConverter != null || read.DurationUnit != null))
+				return read;
+
+			return GetColumnDescriptorForTyping(expr) is { ValueConverter: null, DurationUnit: null } typing ? typing : null;
+		}
+
+		/// <summary>
 		/// How finely a date/time type resolves an instant; <c>-1</c> for a type that is not one.
 		/// </summary>
 		/// <remarks>
@@ -295,6 +313,11 @@ namespace LinqToDB.Internal.SqlQuery
 		internal static bool IsDecimal(DataType dataType)
 		{
 			return dataType is DataType.Decimal or DataType.Decimal32 or DataType.Decimal64 or DataType.Decimal128 or DataType.Decimal256;
+		}
+
+		internal static bool IsUnicode(DataType dataType)
+		{
+			return dataType is DataType.NChar or DataType.NVarChar or DataType.NText;
 		}
 
 		/// <summary>
@@ -642,13 +665,20 @@ namespace LinqToDB.Internal.SqlQuery
 					return GetColumnDescriptor(condition.TrueValue, alreadyVisitedElements, forTyping) ??
 					       GetColumnDescriptor(condition.FalseValue, alreadyVisitedElements, forTyping);
 
+				// A concatenation is Unicode whenever any operand is, which a non-Unicode column among them does not say: a
+				// value typed beside it from that column would be sent as non-Unicode. Only a Unicode column types it.
 				case SqlConcatExpression concat:
 				{
 					foreach (var expression in concat.Expressions)
 					{
 						var descriptor = GetColumnDescriptor(expression, alreadyVisitedElements, forTyping);
-						if (descriptor != null)
-							return descriptor;
+						if (descriptor == null)
+							continue;
+
+						if (forTyping && !IsUnicode(descriptor.GetDbDataType(true).DataType))
+							continue;
+
+						return descriptor;
 					}
 
 					return null;
@@ -866,6 +896,13 @@ namespace LinqToDB.Internal.SqlQuery
 				// one branch holds a native interval and another a stored number, the two column types no longer
 				// match and the server refuses the union outright. Falling through to the CLR-type arm keeps them
 				// reconcilable, which is where the units are actually brought together.
+
+				// Listed, unlike the interval nodes above, because the reason they are absent does not apply: this
+				// node's Type is an ordinary temporal type rather than a per-provider storage representation, so
+				// typing a set-operation branch from it cannot make two branches disagree. Its declared type is also
+				// load-bearing - ToWallTime yields a zone-less value whose SQL type differs from its operand's, and
+				// answering with the operand's type would let the cast that carries that difference be elided.
+				SqlTimeZoneConversionExpression { Type: var t } => t,
 
 				// carries no type of its own - the provider picks one when rendering
 				SqlParameterCastExpression { Parameter: var p } => GetDbDataTypeImpl(p, visited),
@@ -2152,6 +2189,47 @@ namespace LinqToDB.Internal.SqlQuery
 			return expression is SqlParameter parameter ? new SqlParameterCastExpression(parameter) : expression;
 		}
 
+		/// <summary>
+		/// Writes <paramref name="between"/> as its two comparisons with SQL's NULL semantics: <c>x &gt;= low AND x &lt;= high</c>,
+		/// and for <c>NOT BETWEEN</c> <c>x &lt; low OR x &gt; high</c>.
+		/// </summary>
+		/// <remarks>
+		/// The negated form carries no enclosing <c>NOT</c>: a comparison of two client values is folded per execution, a NULL
+		/// operand to FALSE, which a <c>NOT</c> around the comparisons would turn into TRUE where <c>NOT BETWEEN</c> is unknown.
+		/// </remarks>
+		/// <param name="between">The predicate to write as comparisons.</param>
+		/// <returns>The comparisons, joined by AND, or by OR for <c>NOT BETWEEN</c>.</returns>
+		public static SqlSearchCondition ConvertBetweenToComparisons(SqlPredicate.Between between)
+		{
+			return between.IsNot
+				? new SqlSearchCondition(true)
+					.AddLess(between.Expr1, between.Expr2, CompareNulls.LikeSql)
+					.AddGreater(between.Expr1, between.Expr3, CompareNulls.LikeSql)
+				: new SqlSearchCondition()
+					.AddGreaterOrEqual(between.Expr1, between.Expr2, CompareNulls.LikeSql)
+					.AddLessOrEqual(between.Expr1, between.Expr3, CompareNulls.LikeSql);
+		}
+
+		/// <summary>
+		/// Checks that the value of <paramref name="between"/> is a timestamp query parameter and at least one bound is a date
+		/// that is not a parameter. Some servers type such a parameter as the date, dropping its time.
+		/// </summary>
+		/// <param name="between">The predicate to check.</param>
+		/// <param name="mappingSchema">The mapping schema that types an operand carrying no type of its own.</param>
+		/// <returns><see langword="true"/> when the value is a timestamp parameter beside a date.</returns>
+		public static bool IsTimestampParameterBesideDate(SqlPredicate.Between between, MappingSchema mappingSchema)
+		{
+			return UnwrapNullablity(between.Expr1) is SqlParameter { IsQueryParameter: true }
+				&& GetDbDataType(between.Expr1, mappingSchema).DataType is DataType.DateTime or DataType.DateTime2
+				&& (IsDate(between.Expr2, mappingSchema) || IsDate(between.Expr3, mappingSchema));
+
+			static bool IsDate(ISqlExpression expression, MappingSchema mappingSchema)
+			{
+				return UnwrapNullablity(expression) is not SqlParameter
+					&& GetDbDataType(expression, mappingSchema).DataType == DataType.Date;
+			}
+		}
+
 		public static bool CanBeNullableOrUnknown(this ISqlExpression expr, NullabilityContext nullabilityContext, bool withoutUnknownErased)
 		{
 			if (expr is ISqlPredicate predicate)
@@ -2448,6 +2526,12 @@ namespace LinqToDB.Internal.SqlQuery
 
 		public static bool IsLimitedToOneRecord(SelectQuery query)
 		{
+			// every branch of a set operation contributes rows, whatever limits the first branch
+			if (query.HasSetOperators)
+			{
+				return false;
+			}
+
 			if (query.HasNoTables)
 			{
 				return true;

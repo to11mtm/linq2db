@@ -127,8 +127,8 @@ namespace LinqToDB.Linq.Translation
 			Registration.RegisterMethod(() => Sql.Window.Sum((long?)1L,     f => f.OrderBy(1)), TranslateSum);
 			Registration.RegisterMethod(() => Sql.Window.Sum((double)1.0,   f => f.OrderBy(1)), TranslateSum);
 			Registration.RegisterMethod(() => Sql.Window.Sum((double?)1.0,  f => f.OrderBy(1)), TranslateSum);
-			Registration.RegisterMethod(() => Sql.Window.Sum((decimal)1.0,  f => f.OrderBy(1)), TranslateSum);
-			Registration.RegisterMethod(() => Sql.Window.Sum((decimal?)1.0, f => f.OrderBy(1)), TranslateSum);
+			Registration.RegisterMethod(() => Sql.Window.Sum((decimal)1m,   f => f.OrderBy(1)), TranslateSum);
+			Registration.RegisterMethod(() => Sql.Window.Sum((decimal?)1m,  f => f.OrderBy(1)), TranslateSum);
 			Registration.RegisterMethod(() => Sql.Window.Sum((float)1f,     f => f.OrderBy(1)), TranslateSum);
 			Registration.RegisterMethod(() => Sql.Window.Sum((float?)1f,    f => f.OrderBy(1)), TranslateSum);
 			Registration.RegisterMethod(() => Sql.Window.Sum((short)1,      f => f.OrderBy(1)), TranslateSum);
@@ -145,8 +145,8 @@ namespace LinqToDB.Linq.Translation
 			Registration.RegisterMethod(() => Sql.Window.Average((long?)1L,     f => f.OrderBy(1)), TranslateAverage);
 			Registration.RegisterMethod(() => Sql.Window.Average((double)1.0,   f => f.OrderBy(1)), TranslateAverage);
 			Registration.RegisterMethod(() => Sql.Window.Average((double?)1.0,  f => f.OrderBy(1)), TranslateAverage);
-			Registration.RegisterMethod(() => Sql.Window.Average((decimal)1.0,  f => f.OrderBy(1)), TranslateAverage);
-			Registration.RegisterMethod(() => Sql.Window.Average((decimal?)1.0, f => f.OrderBy(1)), TranslateAverage);
+			Registration.RegisterMethod(() => Sql.Window.Average((decimal)1m,   f => f.OrderBy(1)), TranslateAverage);
+			Registration.RegisterMethod(() => Sql.Window.Average((decimal?)1m,  f => f.OrderBy(1)), TranslateAverage);
 			Registration.RegisterMethod(() => Sql.Window.Average((float)1f,     f => f.OrderBy(1)), TranslateAverage);
 			Registration.RegisterMethod(() => Sql.Window.Average((float?)1f,    f => f.OrderBy(1)), TranslateAverage);
 			Registration.RegisterMethod(() => Sql.Window.Average((short)1,      f => f.OrderBy(1)), TranslateAverage);
@@ -163,8 +163,8 @@ namespace LinqToDB.Linq.Translation
 			Registration.RegisterMethod(() => Sql.Window.Min((long?)1L,     f => f.OrderBy(1)), TranslateMin);
 			Registration.RegisterMethod(() => Sql.Window.Min((double)1.0,   f => f.OrderBy(1)), TranslateMin);
 			Registration.RegisterMethod(() => Sql.Window.Min((double?)1.0,  f => f.OrderBy(1)), TranslateMin);
-			Registration.RegisterMethod(() => Sql.Window.Min((decimal)1.0,  f => f.OrderBy(1)), TranslateMin);
-			Registration.RegisterMethod(() => Sql.Window.Min((decimal?)1.0, f => f.OrderBy(1)), TranslateMin);
+			Registration.RegisterMethod(() => Sql.Window.Min((decimal)1m,   f => f.OrderBy(1)), TranslateMin);
+			Registration.RegisterMethod(() => Sql.Window.Min((decimal?)1m,  f => f.OrderBy(1)), TranslateMin);
 			Registration.RegisterMethod(() => Sql.Window.Min((float)1f,     f => f.OrderBy(1)), TranslateMin);
 			Registration.RegisterMethod(() => Sql.Window.Min((float?)1f,    f => f.OrderBy(1)), TranslateMin);
 			Registration.RegisterMethod(() => Sql.Window.Min((short)1,      f => f.OrderBy(1)), TranslateMin);
@@ -181,8 +181,8 @@ namespace LinqToDB.Linq.Translation
 			Registration.RegisterMethod(() => Sql.Window.Max((long?)1L,     f => f.OrderBy(1)), TranslateMax);
 			Registration.RegisterMethod(() => Sql.Window.Max((double)1.0,   f => f.OrderBy(1)), TranslateMax);
 			Registration.RegisterMethod(() => Sql.Window.Max((double?)1.0,  f => f.OrderBy(1)), TranslateMax);
-			Registration.RegisterMethod(() => Sql.Window.Max((decimal)1.0,  f => f.OrderBy(1)), TranslateMax);
-			Registration.RegisterMethod(() => Sql.Window.Max((decimal?)1.0, f => f.OrderBy(1)), TranslateMax);
+			Registration.RegisterMethod(() => Sql.Window.Max((decimal)1m,   f => f.OrderBy(1)), TranslateMax);
+			Registration.RegisterMethod(() => Sql.Window.Max((decimal?)1m,  f => f.OrderBy(1)), TranslateMax);
 			Registration.RegisterMethod(() => Sql.Window.Max((float)1f,     f => f.OrderBy(1)), TranslateMax);
 			Registration.RegisterMethod(() => Sql.Window.Max((float?)1f,    f => f.OrderBy(1)), TranslateMax);
 			Registration.RegisterMethod(() => Sql.Window.Max((short)1,      f => f.OrderBy(1)), TranslateMax);
@@ -847,12 +847,11 @@ namespace LinqToDB.Linq.Translation
 				if (start == null || end == null)
 					throw new InvalidOperationException("Expected both start and end boundaries");
 
-				// A RANGE/GROUPS frame with a value offset is defined relative to the single ORDER BY key's value,
-				// so the SQL standard requires exactly one ORDER BY expression. Fail at translate time rather than
-				// sending SQL the database will reject.
-				if (frameType is SqlFrameClause.FrameTypeKind.Range or SqlFrameClause.FrameTypeKind.Groups
-					&& (start.BoundaryType == SqlFrameBoundary.FrameBoundaryType.Offset || end.BoundaryType == SqlFrameBoundary.FrameBoundaryType.Offset)
-					&& (orderItems == null || orderItems.Count != 1))
+				var hasValueOffset = start.BoundaryType == SqlFrameBoundary.FrameBoundaryType.Offset || end.BoundaryType == SqlFrameBoundary.FrameBoundaryType.Offset;
+
+				// A RANGE value offset is a distance in the value of the sort key, so the SQL standard requires exactly
+				// one ORDER BY expression. Fail at translate time rather than sending SQL the database will reject.
+				if (frameType == SqlFrameClause.FrameTypeKind.Range && hasValueOffset && (orderItems == null || orderItems.Count != 1))
 				{
 					// A single logical ORDER BY key can still yield more than one physical sort key: on a provider
 					// without native NULLS ordering, a nullable key with an explicit NULLS position is emulated with
@@ -865,6 +864,12 @@ namespace LinqToDB.Linq.Translation
 							: ErrorHelper.Error_WindowFunction_FrameRangeGroupsOrderBy,
 						methodCall.Type);
 				}
+
+				// A GROUPS value offset counts peer groups, which every sort key takes part in, so any number of keys
+				// works. Without one, the stand-in ordering added later would make all rows a single peer group and
+				// the offset would be ignored.
+				if (frameType == SqlFrameClause.FrameTypeKind.Groups && hasValueOffset && orderItems is not { Count: > 0 })
+					return translationContext.CreateErrorExpression(methodCall, ErrorHelper.Error_WindowFunction_FrameRangeGroupsOrderBy, methodCall.Type);
 
 				ISqlExpression? startOffset = null;
 				ISqlExpression? endOffset   = null;
