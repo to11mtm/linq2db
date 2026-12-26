@@ -26,6 +26,7 @@ namespace LinqToDB.Data
 		{
 			if (_command != null)
 			{
+				ForgetOwnedLastQuery();
 				await DataProvider.DisposeCommandAsync(_command).ConfigureAwait(false);
 				_command = null;
 			}

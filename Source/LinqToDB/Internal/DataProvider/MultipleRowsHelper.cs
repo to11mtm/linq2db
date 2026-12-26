@@ -64,7 +64,7 @@ namespace LinqToDB.Internal.DataProvider
 		public readonly string              ParameterName;
 
 		public readonly List<DataParameter> Parameters    = new ();
-		public readonly StringBuilder       StringBuilder = new ();
+		public readonly StringBuilder       StringBuilder = System.Data.Common.Proto.ProtoSwitches.PooledRender ? new (RowBufferSize) : new ();
 		public readonly BulkCopyRowsCopied  RowsCopied    = new ();
 
 		public int CurrentCount;
@@ -79,6 +79,87 @@ namespace LinqToDB.Internal.DataProvider
 		public bool SuppressCloseAfterUse { get; set; }
 
 		protected Func<DataOptions, DbDataType, object?, bool> ConvertToParameter { get; } = _defaultConvertToParameter;
+
+		// PROTOTYPE (ownership transfer): value converters can only write to a StringBuilder, which can't give its memory away.
+		// So StringBuilder holds just the most recent rows, and finished rows move on to _text, a pooled buffer that is
+		// handed to the provider when the batch is complete. The batch text is never built twice. The previous row always
+		// stays in StringBuilder, because the finish functions trim its end (a comma or " UNION ALL").
+		const int RowBufferSize  = 16 * 1024;
+		const int MoveRowsAt     = RowBufferSize / 2;
+
+		readonly System.Data.Common.Proto.PooledTextBuilder _text = new ();
+		string?                                             _header;
+
+		/// <summary>PROTOTYPE: rows in the source if that's known up front, otherwise 0. Only used to size the buffer.</summary>
+		internal int SourceRowCount;
+
+		/// <summary>PROTOTYPE: length of the batch text so far, including the part that already moved to the pooled buffer.</summary>
+		internal int TextLength => _text.Length + StringBuilder.Length;
+
+		/// <summary>PROTOTYPE: called before a row is added. Moves the rows before the previous one to the pooled buffer.</summary>
+		internal void BeginRow(int maxSqlLength)
+		{
+			var finished = LastRowStringIndex;
+
+			if (System.Data.Common.Proto.ProtoSwitches.PooledRender && CurrentCount > 0 && finished >= MoveRowsAt)
+			{
+				if (_text.Length == 0)
+				{
+					_header ??= StringBuilder.ToString(0, HeaderSize);
+
+					// Size the buffer from the rows so far. Without a known row count it doubles as needed.
+					if (SourceRowCount > 0 && CurrentCount > 1)
+					{
+						var batchRows = Math.Min(BatchSize, SourceRowCount - RowsCopied.RowsCopied + CurrentCount);
+						var estimate  = HeaderSize + (long)(finished - HeaderSize) / (CurrentCount - 1) * (batchRows + batchRows / 16 + 1);
+						_text.EnsureCapacity((int)Math.Min(estimate, (long)maxSqlLength + RowBufferSize));
+					}
+				}
+
+				_text.Append(StringBuilder, finished);
+				StringBuilder.Remove(0, finished);
+			}
+
+			LastRowStringIndex = StringBuilder.Length;
+		}
+
+		/// <summary>PROTOTYPE: the batch text as pooled memory. Whoever gets it has to dispose it.</summary>
+		(System.Buffers.IMemoryOwner<char> Owner, int Length) DetachText()
+		{
+			_text.EnsureCapacity(TextLength);
+			_text.Append(StringBuilder, StringBuilder.Length);
+			return _text.Detach();
+		}
+
+		/// <summary>PROTOTYPE: the batch text as a string, for commands that can't take ownership.</summary>
+		string GetText()
+		{
+			if (_text.Length == 0)
+				return StringBuilder.ToString();
+
+			var (owner, length) = DetachText();
+			using (owner)
+				return owner.Memory.Span.Slice(0, length).ToString();
+		}
+
+		bool UseOwnedText => System.Data.Common.Proto.ProtoSwitches.OwnedCommandText && DataConnection.SupportsOwnedCommandText;
+
+		CommandInfo CreateOwnedCommand(DataParameter[] parameters)
+		{
+			var (owner, length) = DetachText();
+			return new CommandInfo(DataConnection, string.Empty, parameters) { ProtoOwnedText = owner, ProtoOwnedLength = length };
+		}
+
+		void ResetText()
+		{
+			if (_header != null)
+				StringBuilder.Clear().Append(_header);
+			else
+				StringBuilder.Length = HeaderSize;
+
+			if (System.Data.Common.Proto.ProtoSwitches.ReleaseAfterExecute)
+				DataConnection.ReleaseCommandText();
+		}
 
 		public void SetHeader()
 		{
@@ -149,10 +230,13 @@ namespace LinqToDB.Internal.DataProvider
 
 		public bool Execute()
 		{
-			var commandSql = StringBuilder.AppendLine().ToString();
+			StringBuilder.AppendLine();
 			var parameters = Parameters.ToArray();
 
-			DataConnection.Execute(commandSql, parameters);
+			if (UseOwnedText)
+				CreateOwnedCommand(parameters).Execute();
+			else
+				DataConnection.Execute(GetText(), parameters);
 
 			if (Options.BulkCopyOptions.RowsCopiedCallback != null)
 			{
@@ -167,14 +251,15 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			ResetText();
 
 			return true;
 		}
 
 		internal bool ExecuteCustom(Func<DataConnection, string, DataParameter[], int> customExecute)
 		{
-			var commandSql = StringBuilder.AppendLine().ToString();
+			StringBuilder.AppendLine();
+			var commandSql = GetText();
 			var parameters = Parameters.ToArray();
 
 			customExecute(DataConnection, commandSql, parameters);
@@ -192,15 +277,20 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			ResetText();
 
 			return true;
 		}
 
 		public async Task<bool> ExecuteAsync(CancellationToken cancellationToken)
 		{
-			await DataConnection.ExecuteAsync(StringBuilder.AppendLine().ToString(), cancellationToken, Parameters.ToArray())
-				.ConfigureAwait(false);
+			StringBuilder.AppendLine();
+			var parameters = Parameters.ToArray();
+
+			if (UseOwnedText)
+				await CreateOwnedCommand(parameters).ExecuteAsync(cancellationToken).ConfigureAwait(false);
+			else
+				await DataConnection.ExecuteAsync(GetText(), cancellationToken, parameters).ConfigureAwait(false);
 
 			if (Options.BulkCopyOptions.RowsCopiedCallback != null)
 			{
@@ -216,7 +306,7 @@ namespace LinqToDB.Internal.DataProvider
 			CurrentCount          = 0;
 			LastRowParameterIndex = 0;
 			LastRowStringIndex    = HeaderSize;
-			StringBuilder.Length  = HeaderSize;
+			ResetText();
 
 			return true;
 		}

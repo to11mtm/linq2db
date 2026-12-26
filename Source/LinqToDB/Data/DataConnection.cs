@@ -963,11 +963,70 @@ namespace LinqToDB.Data
 		/// <summary>
 		/// Contains text of last command, sent to database using current connection.
 		/// </summary>
-		public string? LastQuery { get; private set; }
+		/// <remarks>
+		/// PROTOTYPE: for text whose ownership went to the provider, the string is only built when this is read, and only while
+		/// the provider still has the text. It's <see langword="null"/> once that command was disposed or got other text.
+		/// </remarks>
+		public string? LastQuery
+		{
+			get => _lastQuery ??= _lastQueryCommand?.CommandText;
+			private set
+			{
+				_lastQuery        = value;
+				_lastQueryCommand = null;
+			}
+		}
+
+		private string?    _lastQuery;
+		private DbCommand? _lastQueryCommand;
+		private bool       _commandTextIsOwned;
+
+		/// <summary>PROTOTYPE: whether the provider command can take ownership of the text.</summary>
+		internal bool SupportsOwnedCommandText => GetOrCreateCommand() is System.Data.Common.Proto.IOwnedCommandText;
+
+		/// <summary>
+		/// PROTOTYPE counterpart of <see cref="InitCommand(CommandType, string, DataParameter[], IReadOnlyCollection{string}, bool)"/>
+		/// for text whose ownership is transferred. No query hints (bulk copy doesn't use them).
+		/// </summary>
+		internal void InitCommandFromOwner(CommandType commandType, System.Buffers.IMemoryOwner<char> text, int length, DataParameter[]? parameters, bool withParameters)
+		{
+			var transferred = false;
+
+			try
+			{
+				CheckAndThrowOnDisposed();
+				ForgetOwnedLastQuery();
+
+				// The provider hook still runs (command type, parameter clearing, provider-specific setup), with an empty text. A
+				// real implementation would add an overload of IDataProvider.InitCommand instead.
+				_command            = DataProvider.InitCommand(this, GetOrCreateCommand(), commandType, string.Empty, parameters, withParameters);
+				transferred         = true; // the callee disposes it even if it throws
+				System.Data.Common.Proto.DbCommandOwnedTextExtensions.SetCommandText(_command, text, length);
+				_commandTextIsOwned = true;
+			}
+			finally
+			{
+				if (!transferred)
+					text.Dispose();
+			}
+		}
+
+		/// <summary>PROTOTYPE: drops the command text so the provider disposes it now instead of at the next use.</summary>
+		internal void ReleaseCommandText()
+		{
+			ForgetOwnedLastQuery();
+
+			if (_command != null)
+				_command.CommandText = string.Empty;
+		}
+
+		void ForgetOwnedLastQuery() => _lastQueryCommand = null;
 
 		internal void InitCommand(CommandType commandType, string sql, DataParameter[]? parameters, IReadOnlyCollection<string>? queryHints, bool withParameters)
 		{
 			CheckAndThrowOnDisposed();
+			ForgetOwnedLastQuery();
+			_commandTextIsOwned = false;
 
 			if (queryHints?.Count > 0)
 			{
@@ -989,7 +1048,15 @@ namespace LinqToDB.Data
 					_command = interceptor.CommandInitialized(new (this), _command!);
 			}
 
-			LastQuery = _command!.CommandText;
+			// PROTOTYPE: read lazily only for owned text. Otherwise CommandText is a string already, and some providers
+			// (System.Data.SQLite) throw if it's read after the command is disposed.
+			if (_commandTextIsOwned)
+			{
+				_lastQuery        = null;
+				_lastQueryCommand = _command;
+			}
+			else
+				LastQuery = _command!.CommandText;
 		}
 
 		private int? _commandTimeout;
@@ -1066,6 +1133,7 @@ namespace LinqToDB.Data
 		{
 			if (_command != null)
 			{
+				ForgetOwnedLastQuery();
 				DataProvider.DisposeCommand(_command);
 				_command = null;
 			}

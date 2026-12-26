@@ -1467,11 +1467,22 @@ namespace LinqToDB.Data
 			return dataReader;
 		}
 
+		/// <summary>PROTOTYPE (ownership transfer): text handed to the provider, which disposes it.</summary>
+		internal System.Buffers.IMemoryOwner<char>? ProtoOwnedText;
+		internal int                                ProtoOwnedLength;
+
 		private bool InitCommand(DataConnection dataConnection)
 		{
 			var hasParameters = Parameters?.Length > 0;
 
-			dataConnection.InitCommand(CommandType, CommandText, Parameters, null, hasParameters);
+			if (ProtoOwnedText != null)
+			{
+				var owner = ProtoOwnedText;
+				ProtoOwnedText = null; // not ours any more, whatever happens next
+				dataConnection.InitCommandFromOwner(CommandType, owner, ProtoOwnedLength, Parameters, hasParameters);
+			}
+			else
+				dataConnection.InitCommand(CommandType, CommandText, Parameters, null, hasParameters);
 
 			if (hasParameters)
 				SetParameters(dataConnection, Parameters!);

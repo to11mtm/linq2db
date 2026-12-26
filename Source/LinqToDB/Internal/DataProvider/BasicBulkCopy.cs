@@ -383,13 +383,15 @@ namespace LinqToDB.Internal.DataProvider
 
 			prepFunction(helper);
 
+			helper.SourceRowCount = source is ICollection collection ? collection.Count : 0;
+
 			foreach (var item in source)
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
-				helper.LastRowStringIndex    = helper.StringBuilder.Length;
+				helper.BeginRow(adjustedMaxSqlLength);
 				addFunction(helper, item!, from);
 				var needRemove = helper.Parameters.Count > adjustedMaxParameters ||
-				                 helper.StringBuilder.Length > adjustedMaxSqlLength;
+				                 helper.TextLength > adjustedMaxSqlLength;
 				var isSingle = helper.CurrentCount == 1;
 				if (helper.CurrentCount >= adjustedBatchSize || needRemove)
 				{
@@ -450,14 +452,16 @@ namespace LinqToDB.Internal.DataProvider
 
 			prepFunction(helper);
 
+			helper.SourceRowCount = source is ICollection collection ? collection.Count : 0;
+
 			foreach (var item in source)
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
-				helper.LastRowStringIndex    = helper.StringBuilder.Length;
+				helper.BeginRow(adjustedMaxSqlLength);
 				addFunction(helper, item!, from);
 
 				var needRemove = helper.Parameters.Count     > adjustedMaxParameters ||
-				                 helper.StringBuilder.Length > adjustedMaxSqlLength;
+				                 helper.TextLength > adjustedMaxSqlLength;
 				var isSingle = helper.CurrentCount == 1;
 				if (helper.CurrentCount >= adjustedBatchSize || needRemove)
 				{
@@ -538,11 +542,11 @@ namespace LinqToDB.Internal.DataProvider
 			await foreach (var item in source.ConfigureAwait(false).WithCancellation(cancellationToken))
 			{
 				helper.LastRowParameterIndex = helper.ParameterIndex;
-				helper.LastRowStringIndex    = helper.StringBuilder.Length;
+				helper.BeginRow(adjustedMaxSqlLength);
 				addFunction(helper, item!, from);
 
 				var needRemove = helper.Parameters.Count     > adjustedMaxParameters ||
-				                 helper.StringBuilder.Length > adjustedMaxSqlLength;
+				                 helper.TextLength > adjustedMaxSqlLength;
 				var isSingle = helper.CurrentCount == 1;
 				if (helper.CurrentCount >= adjustedBatchSize || needRemove)
 				{
